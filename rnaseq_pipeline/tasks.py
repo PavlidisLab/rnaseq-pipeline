@@ -14,7 +14,7 @@ import luigi.task
 import pandas as pd
 import requests
 from bioluigi.scheduled_external_program import ScheduledExternalProgramTask
-from bioluigi.tasks import fastqc, multiqc
+from bioluigi.tasks import fastqc
 from bioluigi.tasks.cellranger import CellRangerCount
 from bioluigi.tasks.utils import DynamicTaskWithOutputMixin, DynamicWrapperTask
 from bioluigi.tasks.utils import TaskWithOutputMixin
@@ -34,7 +34,7 @@ from .sources.sra import DownloadSraProject, DownloadSraExperiment
 from .sources.sra import ExtractSraProjectBatchInfo
 from .targets import GemmaDatasetHasBatch, GemmaDatasetQuantitationType, GemmaDataVectorType, \
     RsemReference
-from .utils import RerunnableTaskMixin, no_retry
+from .utils import GenerateMultiQCReport, RerunnableTaskMixin, no_retry
 from .utils import remove_task_output
 
 logger = logging.getLogger(__name__)
@@ -417,7 +417,7 @@ class GenerateReportForExperiment(RerunnableTaskMixin, luigi.Task):
         # MultiQC report now uses atomic write
         sample_names_file = join(cfg.OUTPUT_DIR, 'report', self.reference_id, self.experiment_id + '.sample_names.tsv')
         write_sample_names_file(sample_names_file, trim_sample_dirs, qc_sample_dirs)
-        yield multiqc.GenerateReport(input_dirs=search_dirs,
+        yield GenerateMultiQCReport(input_dirs=search_dirs,
                                      output_dir=dirname(self.output().path),
                                      replace_names=sample_names_file,
                                      force=self.rerun)
@@ -557,7 +557,7 @@ class GenerateReportForSingleCellExperiment(RerunnableTaskMixin, luigi.Task):
         # MultiQC report now uses atomic write
         sample_names_file = join(cfg.OUTPUT_DIR, 'report', self.reference_id, self.experiment_id + '.sample_names.tsv')
         write_sample_names_file(sample_names_file, trim_sample_dirs, qc_sample_dirs)
-        yield multiqc.GenerateReport(input_dirs=search_dirs,
+        yield GenerateMultiQCReport(input_dirs=search_dirs,
                                      output_dir=dirname(self.output().path),
                                      replace_names=sample_names_file,
                                      force=self.rerun)
@@ -642,10 +642,12 @@ class SubmitSingleCellExperimentDataToGemma(GemmaCliTask):
 
 class SubmitExperimentDataToGemma(GemmaTaskMixin, WrapperTask):
     chemistry: Optional[str] = luigi.OptionalParameter(default=None, positional=False)
+    rerun: bool = luigi.BoolParameter(default=False, positional=False, significant=False,
+                                      description='Resubmit bulk RNA-Seq data even if Gemma already has it')
 
     def requires(self):
         if self.assay_type == GemmaAssayType.BULK_RNA_SEQ:
-            return SubmitBulkExperimentDataToGemma(experiment_id=self.experiment_id)
+            return SubmitBulkExperimentDataToGemma(experiment_id=self.experiment_id, rerun=self.rerun)
         elif self.assay_type == GemmaAssayType.SINGLE_CELL_RNA_SEQ:
             return SubmitSingleCellExperimentDataToGemma(experiment_id=self.experiment_id,
                                                          chemistry=self.chemistry)
