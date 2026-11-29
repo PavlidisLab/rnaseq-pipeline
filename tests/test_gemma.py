@@ -1,5 +1,6 @@
 import pytest
 
+from rnaseq_pipeline import gemma
 from rnaseq_pipeline.gemma import *
 
 def test_gemma_api():
@@ -7,14 +8,17 @@ def test_gemma_api():
     gemma_api.datasets('GSE110256')
     gemma_api.samples('GSE110256')
 
-def test_gemma_task():
+def test_gemma_task(monkeypatch):
+    # the test configuration leaves these empty, so set them rather than rely on the environment running the tests
+    monkeypatch.setattr(gemma.cfg, 'cli_JAVA_HOME', '/opt/java')
+    monkeypatch.setattr(gemma.cfg, 'cli_JAVA_OPTS', '-Xmx1g')
     task = GemmaCliTask(experiment_id='GSE110256')
     assert task.dataset_short_name == 'GSE110256'
     assert task.assay_type == GemmaAssayType.BULK_RNA_SEQ
     assert task.platform_short_name == 'Generic_mouse_ncbiIds'
     env = task.program_environment()
-    assert 'JAVA_OPTS' in env
-    assert 'JAVA_HOME' in env
+    assert env['JAVA_OPTS'] == '-Xmx1g'
+    assert env['JAVA_HOME'] == '/opt/java'
     assert 'PATH' in env
 
 @pytest.mark.skip('This dataset is not public yet.')
