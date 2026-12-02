@@ -181,9 +181,10 @@ def detect_fallback_fastq_name(run_id, filenames):
 
     # less robust detection, just lookup I1, I2, R1, R2 in filenames
     for filename in filenames:
-        if 'I1' in filename:
+        # an index read must not be preceded by a letter, otherwise sample names such as 'OCI2' match
+        if re.search(r'(?<![A-Za-z])I1', filename):
             detected_types.append(SequencingFileType.I1)
-        elif 'I2' in filename:
+        elif re.search(r'(?<![A-Za-z])I2', filename):
             detected_types.append(SequencingFileType.I2)
         elif 'R1' in filename:
             detected_types.append(SequencingFileType.R1)
