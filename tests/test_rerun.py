@@ -2,10 +2,11 @@ from unittest.mock import PropertyMock, patch
 
 import luigi
 import pytest
+from bioluigi.tasks import multiqc
 
 from rnaseq_pipeline.gemma import GemmaAssayType
 from rnaseq_pipeline.tasks import SubmitBulkExperimentDataToGemma, SubmitExperimentDataToGemma, \
-    SubmitExperimentToGemma
+    SubmitExperimentReportToGemma, SubmitExperimentToGemma
 from rnaseq_pipeline.utils import GenerateMultiQCReport, RerunnableTaskMixin
 
 class Rerunnable(RerunnableTaskMixin, luigi.Task):
@@ -81,3 +82,21 @@ def test_rerun_reaches_data_submission(rerun):
     assert isinstance(data, SubmitBulkExperimentDataToGemma)
     assert data.rerun is rerun
     assert 'rerun' in dict(SubmitExperimentToGemma.get_params())
+
+def test_forced_report_replaces_the_previous_one(tmp_path):
+    output_dir = tmp_path / 'report'
+    output_dir.mkdir()
+    (output_dir / 'multiqc_report.html').write_text('old')
+    task = GenerateMultiQCReport(input_dirs=[str(tmp_path)], output_dir=str(output_dir), force=True)
+    with patch.object(multiqc.GenerateReport, 'run') as run:
+        task.run()
+    run.assert_called_once()
+    assert not output_dir.exists()
+
+@pytest.mark.parametrize('rerun', [False, True])
+def test_report_submission_forces_only_on_rerun(rerun):
+    task = SubmitExperimentReportToGemma(experiment_id='GSE1', rerun=rerun)
+    with patch.object(SubmitExperimentReportToGemma, 'input', return_value=luigi.LocalTarget('/x/multiqc_report.html')):
+        args = task.subcommand_args()
+    assert ('-force' in args) is rerun
+    assert args[-1] == '/x/multiqc_report.html'

@@ -1,5 +1,7 @@
 import logging
 import multiprocessing
+import os
+import shutil
 
 import luigi
 from bioluigi.tasks import multiqc
@@ -75,6 +77,13 @@ class GenerateMultiQCReport(multiqc.GenerateReport):
         if self._has_run:
             self._did_run = True
         return super().complete()
+
+    def run(self):
+        # The report is written to a temporary directory that is then renamed, which fails if the previous report is
+        # still there.
+        if self.force and os.path.isdir(self.output_dir):
+            shutil.rmtree(self.output_dir)
+        return super().run()
 
 @GenerateMultiQCReport.event_handler(luigi.Event.SUCCESS)
 def _mark_report_as_run(task):
