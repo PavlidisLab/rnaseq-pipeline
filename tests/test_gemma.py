@@ -55,3 +55,12 @@ def test_assay_type_without_an_assay_tag(monkeypatch):
     monkeypatch.setattr(gemma_api, 'dataset_annotations', lambda experiment_id: annotations)
     with pytest.raises(ValueError):
         GemmaCliTask(experiment_id='GSE1').assay_type
+
+
+def test_sra_experiments_of_sample():
+    from rnaseq_pipeline.sources.gemma import sra_experiments_of_sample
+    sample = {'description': 'Postmortem BA9 cortical tissue\nSRA experiments (runs): SRX35018882 (SRR40414702), '
+                             'SRX35018883 (SRR40414703), SRX35018882 (SRR40414704)'}
+    assert sra_experiments_of_sample(sample) == ['SRX35018882', 'SRX35018883']
+    assert sra_experiments_of_sample({'description': None}) == []
+    assert sra_experiments_of_sample({}) == []

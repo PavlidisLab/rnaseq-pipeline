@@ -58,6 +58,11 @@ class DownloadSample(TaskWithOutputMixin, luigi.WrapperTask):
                                    positional=False)
 
     def requires(self):
+        if self.source == 'gemma' and not self.sample_id.startswith('GSM'):
+            # SRA-only study (gemma-cli addSraData): the sample is a BioSample, its SRA experiments are in Gemma
+            from .sources.gemma import DownloadSraBioSample, sra_experiments_of
+            return DownloadSraBioSample(self.experiment_id, self.sample_id,
+                                        sra_experiments_of(self.experiment_id, self.sample_id))
         if self.source in ['geo', 'gemma']:
             return DownloadGeoSample(self.sample_id,
                                      metadata=dict(experiment_id=self.experiment_id, sample_id=self.sample_id))
@@ -671,6 +676,10 @@ class SubmitExperimentBatchInfoToGemma(RerunnableTaskMixin, GemmaCliTask):
         if self.external_database == 'GEO':
             return ExtractGeoSeriesBatchInfo(self.accession, metadata=dict(experiment_id=self.experiment_id),
                                              ignored_samples=self.ignored_samples)
+        elif self.external_database == 'BioProject':
+            # SRA-only study (gemma-cli addSraData): use the FASTQs already downloaded for its samples
+            from .sources.gemma import ExtractGemmaBatchInfo
+            return ExtractGemmaBatchInfo(self.experiment_id)
         elif self.external_database == 'SRA':
             return ExtractSraProjectBatchInfo(self.accession, metadata=dict(experiment_id=self.experiment_id),
                                               ignored_samples=self.ignored_samples)
