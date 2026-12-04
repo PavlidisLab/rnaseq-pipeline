@@ -610,6 +610,50 @@ class PrefetchSraRun(TaskWithMetadataMixin, luigi.Task):
     def output(self):
         return luigi.LocalTarget(join(sra_config.ncbi_public_dir, 'sra', self.srr, f'{self.srr}.sra'))
 
+# fasterq-dump writes uncompressed FASTQs; its read names and content match fastq-dump's.
+# --include-technical keeps technical (index) reads, which fastq-dump keeps by default.
+_FASTERQ_DUMP_SCRIPT = """
+set -euo pipefail
+fasterq_dump=$1 pigz=$2 input=$3 out=$4 threads=$5
+mkdir -p "$out/.tmp"
+"$fasterq_dump" --split-files --include-technical --threads "$threads" --temp "$out/.tmp" --outdir "$out" "$input"
+rm -rf "$out/.tmp"
+"$pigz" -p "$threads" "$out"/*.fastq
+"""
+
+class FasterqDump(TaskWithMetadataMixin, ScheduledExternalProgramTask):
+    """
+    Extract compressed FASTQs from a SRA archive with fasterq-dump and pigz, using several CPUs.
+
+    The number of concurrent extractions is limited by the same 'fastq_dump_jobs' resource as fastq-dump.
+    Needs room for the uncompressed FASTQs (and fasterq-dump's temporary files) next to the output.
+    """
+    task_namespace = 'sratoolkit'
+
+    input_file: str = luigi.Parameter(description='A file path to a SRA archive')
+    output_dir: str = luigi.Parameter(description='Destination directory for the extracted FASTQs')
+
+    _tmp_output_dir: Optional[str] = None
+
+    @property
+    def resources(self):
+        r = super().resources
+        r.update({'fastq_dump_jobs': 1, 'io_jobs': 1})
+        return r
+
+    def program_args(self):
+        return ['bash', '-c', _FASTERQ_DUMP_SCRIPT, 'fasterq-dump-and-compress',
+                cfg.fasterq_dump_bin, cfg.pigz_bin, self.input_file,
+                self._tmp_output_dir if self._tmp_output_dir else self.output_dir,
+                str(self.cpus)]
+
+    def run(self):
+        with self.output().temporary_path() as self._tmp_output_dir:
+            super().run()
+
+    def output(self):
+        return luigi.LocalTarget(self.output_dir)
+
 @requires(PrefetchSraRun)
 class DumpSraRun(luigi.Task):
     """
@@ -637,10 +681,22 @@ class DumpSraRun(luigi.Task):
         return super().on_success()
 
     def run(self):
-        yield sratoolkit.FastqDump(input_file=self.input().path,
-                                   output_dir=self.output_dir,
-                                   split='files',
-                                   metadata=self.metadata)
+        if cfg.FASTQ_EXTRACTOR == 'fasterq-dump':
+            yield FasterqDump(input_file=self.input().path,
+                              output_dir=self.output_dir,
+                              cpus=cfg.FASTERQ_DUMP_CPUS,
+                              memory=cfg.FASTERQ_DUMP_MEMORY,
+                              metadata=self.metadata)
+            if not self.complete():
+                # e.g. a read that is empty in every spot: fasterq-dump writes no file for it, whereas
+                # fastq-dump --keep-empty-files does. Start over with fastq-dump rather than guess.
+                logger.warning('%r: fasterq-dump did not produce the expected files; retrying with fastq-dump.', self)
+                shutil.rmtree(self.output_dir, ignore_errors=True)
+        if not self.complete():
+            yield sratoolkit.FastqDump(input_file=self.input().path,
+                                       output_dir=self.output_dir,
+                                       split='files',
+                                       metadata=self.metadata)
         if not self.complete():
             files = '\n\t'.join(glob(join(self.output_dir, '*.fastq.gz')))
             raise RuntimeError(
