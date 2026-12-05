@@ -45,11 +45,23 @@ def _eutils_params(**params):
 #: Entrez answers 429 above 3 requests/s without an API key (10/s with one); several tasks share that budget, so a
 #: 429 is retried a few times with a growing delay rather than failing the task outright
 EUTILS_RATE_LIMIT_RETRIES = 3
+EUTILS_CONNECTION_RETRIES = 6
 
 def _eutils_get(endpoint, **params):
     params = _eutils_params(retmode='json', **params)
     for attempt in range(EUTILS_RATE_LIMIT_RETRIES + 1):
-        res = requests.get(EUTILS_URL + '/' + endpoint, params=params)
+        # NCBI drops connections under load ('Remote end closed connection without response'); retry those too
+        # (2026-12-01: this alone failed whole experiments at trimming in four batches)
+        for net_attempt in range(EUTILS_CONNECTION_RETRIES + 1):
+            try:
+                res = requests.get(EUTILS_URL + '/' + endpoint, params=params, timeout=120)
+                break
+            except (requests.exceptions.ConnectionError, requests.exceptions.Timeout) as e:
+                if net_attempt == EUTILS_CONNECTION_RETRIES:
+                    # the message is not passed on: requests can echo the request URL, which carries the API key
+                    raise RuntimeError(f'Entrez {endpoint} unreachable after {net_attempt + 1} attempts ({type(e).__name__}).') from None
+                logger.info('Entrez %s connection failed (%s), retrying...', endpoint, type(e).__name__)
+                time.sleep(min(60, 5 * 2 ** net_attempt))
         if res.status_code != 429 or attempt == EUTILS_RATE_LIMIT_RETRIES:
             break
         delay = float(res.headers.get('Retry-After') or 2 ** attempt)
@@ -216,6 +228,15 @@ class DownloadGeoSeriesMetadata(TaskWithMetadataMixin, RerunnableTaskMixin, luig
         return ExpirableLocalTarget(join(cfg.OUTPUT_DIR, cfg.METADATA, 'geo', '{}_family.xml'.format(self.gse)),
                                     ttl=timedelta(days=14), format=luigi.format.Nop)
 
+def split_part_samples(experiment_id, gse):
+    """For a Gemma experiment that is one part of a split series (e.g. GSE1.2 of GSE1), the accessions of its
+    own samples; None otherwise. The other parts may hold other assays (single cell beside bulk), so their
+    reads must not be fetched on this part's behalf."""
+    if not experiment_id or not experiment_id.startswith(gse + '.'):
+        return None
+    from ..gemma import gemma_api
+    return {sample['accession']['accession'] for sample in gemma_api.samples(experiment_id)}
+
 @requires(DownloadGeoSeriesMetadata)
 class DownloadGeoSeries(DynamicTaskWithOutputMixin, DynamicWrapperTask):
     """
@@ -229,6 +250,9 @@ class DownloadGeoSeries(DynamicTaskWithOutputMixin, DynamicWrapperTask):
     def run(self):
         gsms = collect_geo_samples(self.input().path)
         gsms = [gsm for gsm in gsms if gsm not in self.ignored_samples]
+        own = split_part_samples((self.metadata or {}).get('experiment_id'), self.gse)
+        if own is not None:
+            gsms = [gsm for gsm in gsms if gsm in own]
         if not gsms:
             raise ValueError('{} has no related GEO samples with RNA-Seq data.'.format(self.gse))
         yield [DownloadGeoSample(gsm, metadata=self.metadata) for gsm in gsms]
@@ -245,7 +269,13 @@ class ExtractGeoSeriesBatchInfo(luigi.Task):
         geo_series_metadata, samples = self.requires()
         samples = next(samples.run())
         sample_geo_metadata = collect_geo_samples_info(geo_series_metadata.output().path)
+        # the parts of a split series share one file (named by the series): keep the rows of the other parts
+        kept = []
+        if self._own() is not None and self.output().exists():
+            with self.output().open('r') as f:
+                kept = [line for line in f if line.split('\t')[0] not in self._own()]
         with self.output().open('w') as info_out:
+            info_out.writelines(kept)
             for sample in samples:
                 if len(sample.output()) == 0:
                     logger.warning(
@@ -269,6 +299,21 @@ class ExtractGeoSeriesBatchInfo(luigi.Task):
                             fastq_header = f.readline().rstrip()
 
                         info_out.write('\t'.join([sample.sample_id, fastq_id, platform_id, srx_uri, fastq_header]) + '\n')
+
+    def _own(self):
+        if not hasattr(self, '_own_samples'):
+            self._own_samples = split_part_samples((getattr(self, 'metadata', None) or {}).get('experiment_id'), self.gse)
+        return self._own_samples
+
+    def complete(self):
+        if not super().complete():
+            return False
+        own = self._own()
+        if own is None:
+            return True
+        # a file written for another part does not cover this one
+        with self.output().open('r') as f:
+            return bool(own & {line.split('\t')[0] for line in f})
 
     def output(self):
         # TODO: organize batch info per source

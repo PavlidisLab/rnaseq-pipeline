@@ -589,6 +589,15 @@ class Prefetch(sratoolkit.Prefetch):
         return luigi.LocalTarget(join(self.output_directory, self.srr_accession,
                                       self.srr_accession + '.sra'))
 
+def _sra_lite_accepted(metadata):
+    """True for experiments a person agreed may use SRA Lite runs: listed in the file named by $RNASEQ_ACCEPT_SRA_LITE."""
+    path = os.environ.get('RNASEQ_ACCEPT_SRA_LITE')
+    experiment_id = (metadata or {}).get('experiment_id')
+    if not path or not experiment_id or not os.path.isfile(path):
+        return False
+    with open(path) as f:
+        return experiment_id in f.read().split()
+
 class PrefetchSraRun(TaskWithMetadataMixin, luigi.Task):
     """
     Prefetch a SRA run using prefetch from sratoolkit
@@ -606,6 +615,16 @@ class PrefetchSraRun(TaskWithMetadataMixin, luigi.Task):
                        scheduler_partition='Wormhole',
                        metadata=self.metadata,
                        walltime=timedelta(hours=4))
+        if not self.complete() and _sra_lite_accepted(self.metadata):
+            lite = join(sra_config.ncbi_public_dir, 'sra', self.srr, f'{self.srr}.sralite')
+            if os.path.exists(lite):
+                logger.warning('%s: only SRA Lite is available (placeholder qualities); accepted for this experiment.', self.srr)
+                os.link(lite, self.output().path)
+        if not self.complete():
+            # prefetch exits successfully when NCBI only offers SRA Lite (it writes <SRR>.sralite); without
+            # this the task is yielded again forever, holding a download slot
+            raise RuntimeError(f'{self.srr}: prefetch succeeded but {self.output().path} does not exist '
+                               '(NCBI may only offer SRA Lite for this run).')
 
     def output(self):
         return luigi.LocalTarget(join(sra_config.ncbi_public_dir, 'sra', self.srr, f'{self.srr}.sra'))

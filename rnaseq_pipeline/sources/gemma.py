@@ -125,5 +125,6 @@ class ExtractGemmaBatchInfo(luigi.Task):
                                                    srx_uri, fastq_header]) + '\n')
 
     def output(self):
+        # where Gemma's fillBatchInfo looks for it, as for GEO series: <accession>.fastq-headers-table.txt
         return luigi.LocalTarget(
-            join(cfg.OUTPUT_DIR, cfg.BATCHINFODIR, 'gemma', '{}.fastq-headers-table'.format(self.experiment_id)))
+            join(cfg.OUTPUT_DIR, cfg.BATCHINFODIR, '{}.fastq-headers-table.txt'.format(self.experiment_id)))

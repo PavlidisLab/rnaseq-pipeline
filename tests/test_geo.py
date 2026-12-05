@@ -50,12 +50,15 @@ def _fake_entrez(monkeypatch, responses):
     """Replace requests.get in the geo module; responses maps an Entrez endpoint to a response."""
     calls = []
 
-    def get(url, params=None):
+    def get(url, params=None, timeout=None):
         endpoint = url.rsplit('/', 1)[1]
         calls.append((endpoint, dict(params)))
         response = responses[endpoint]
         # a list is consumed in order, one response per call
-        return response.pop(0) if isinstance(response, list) else response
+        response = response.pop(0) if isinstance(response, list) else response
+        if isinstance(response, Exception):
+            raise response
+        return response
 
     monkeypatch.setattr(geo.requests, 'get', get)
     return calls
@@ -143,3 +146,17 @@ def test_retries_are_bounded_and_the_ip_in_a_keyless_error_is_not_called_a_bad_k
         retrieve_geo_summary('GSM9939224', 'gsm')
     assert len(sleeps) == geo.EUTILS_RATE_LIMIT_RETRIES
     assert 'HTTP 429' in str(e.value) and 'rejected the API key' not in str(e.value)
+
+def test_a_dropped_connection_is_retried_and_the_key_is_not_repeated(monkeypatch):
+    monkeypatch.setenv('NCBI_API_KEY', 'secret-key')
+    monkeypatch.setattr(geo.time, 'sleep', lambda s: None)
+    dropped = geo.requests.exceptions.ConnectionError('https://x?api_key=secret-key')
+    calls = _fake_entrez(monkeypatch, {
+        'esearch.fcgi': [dropped, _search('309939224')],
+        'esummary.fcgi': _summaries({'uid': '309939224', 'accession': 'GSM9939224', 'gpl': '24676'})})
+    assert retrieve_geo_summary('GSM9939224', 'gsm')['gpl'] == '24676'
+    assert [endpoint for endpoint, _ in calls] == ['esearch.fcgi'] * 2 + ['esummary.fcgi']
+    _fake_entrez(monkeypatch, {'esearch.fcgi': dropped})
+    with pytest.raises(RuntimeError) as e:
+        retrieve_geo_summary('GSM9939224', 'gsm')
+    assert 'secret-key' not in str(e.value)
