@@ -25,9 +25,10 @@ class Config(luigi.Config):
 
     rsem_calculate_expression_bin: str = luigi.Parameter(default='contrib/RSEM/rsem-calculate-expression')
 
-    # FASTQ extraction from SRA archives: 'fasterq-dump' (multi-threaded, compressed afterwards with pigz) or
-    # 'fastq-dump' (single-threaded, compresses as it goes)
-    FASTQ_EXTRACTOR: str = luigi.ChoiceParameter(default='fasterq-dump', choices=['fasterq-dump', 'fastq-dump'])
+    # FASTQ extraction from SRA archives: 'fastq-dump' (single-threaded, compresses as it goes) or 'fasterq-dump'
+    # (multi-threaded, writes uncompressed files and compresses them afterwards with pigz; much more I/O, so it can be
+    # far slower when OUTPUT_DIR is on a busy shared filesystem)
+    FASTQ_EXTRACTOR: str = luigi.ChoiceParameter(default='fastq-dump', choices=['fasterq-dump', 'fastq-dump'])
     fasterq_dump_bin: str = luigi.Parameter(default='fasterq-dump')
     pigz_bin: str = luigi.Parameter(default='pigz')
     FASTERQ_DUMP_CPUS: int = luigi.IntParameter(default=8)
